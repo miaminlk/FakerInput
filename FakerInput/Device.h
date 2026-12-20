@@ -83,7 +83,7 @@ EXTERN_C_END
 #define FAKERINPUT_VID             0xFE0F
 #define FAKERINPUT_PID             0x00FF
 // Increment with each release
-#define FAKERINPUT_VERSION         0x0002
+#define FAKERINPUT_VERSION         0x0003
 // Used by clients to detect whether the library should work.
 // Not sure this will really get used
 #define FAKERINPUT_MIN_API_VERSION 0x01
