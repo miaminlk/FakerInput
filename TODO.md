@@ -1,6 +1,6 @@
 # TODO
 
-* ~~Send empty report when client app fails to send a disconnect request. (Not possible in UMDF)~~
+* ~~Send empty report when client app fails to send a disconnect request.~~ Implemented by the optional KMDF session filter; [validation and remaining limits](docs/filter-0.1.3.md).
 * Enable multiple absolute mouse pointers in some way (IPC, control method). Needed for 2 player lightgun game support
 * ~~Make sure tracing works~~
 * ~~Use unique GUID for interface~~
