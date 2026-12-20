@@ -175,13 +175,16 @@ Return Value:
         break;
 
     case IOCTL_HID_READ_REPORT:             // METHOD_NEITHER
-    case IOCTL_UMDF_HID_GET_INPUT_REPORT:
         //
         // Returns a report from the device into a class driver-supplied
         // buffer.
         //
         status = ReadReport(deviceContext, Request, &completeRequest);
         break;
+
+	case IOCTL_UMDF_HID_GET_INPUT_REPORT:
+		status = STATUS_NOT_SUPPORTED;
+		break;
 
     case IOCTL_HID_WRITE_REPORT:            // METHOD_NEITHER
     case IOCTL_UMDF_HID_SET_OUTPUT_REPORT:
@@ -378,7 +381,6 @@ Return Value:
     HID_XFER_PACKET         packet;
     ULONG                   reportSize;
     WDFREQUEST reqRead;
-    size_t bytesReturned = 0;
     PBYTE outputReport;
 
     //KdPrint(("WriteReport\n"));
@@ -395,24 +397,37 @@ Return Value:
     switch (packet.reportId)
     {
     case REPORTID_CONTROL:
-        //
-        // before touching buffer make sure buffer is big enough.
-        //
-        reportSize = packet.reportBufferLen - sizeof(FakerInputControlReportHeader);
+		if (packet.reportBufferLen < sizeof(FakerInputControlReportHeader) + 1)
+		{
+			return STATUS_INVALID_BUFFER_SIZE;
+		}
         FakerInputControlReportHeader* pReport = (FakerInputControlReportHeader*)packet.reportBuffer;
-
-        if (pReport->ReportLength > reportSize)
-        {
-            status = STATUS_INVALID_BUFFER_SIZE;
-            KdPrint(("WriteReport: invalid input buffer. size %d, expect %d\n",
-                packet.reportBufferLen, reportSize));
-            return status;
-        }
-
-        //TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DRIVER, "REPORT %d INNER LEN %d FULL LEN %d 0 %d",
-        //    packet.reportId, pReport->ReportLength, packet.reportBufferLen, pReport->ReportID);
-
         outputReport = (BYTE*)packet.reportBuffer + sizeof(FakerInputControlReportHeader);
+		switch (outputReport[0])
+		{
+		case REPORTID_KEYBOARD:
+			reportSize = sizeof(FakerInputKeyboardReport);
+			break;
+		case REPORTID_ENHANCED_KEY:
+			reportSize = sizeof(FakerInputMultimediaReport);
+			break;
+		case REPORTID_RELATIVE_MOUSE:
+			reportSize = sizeof(FakerInputRelativeMouseReport);
+			break;
+		case REPORTID_ABSOLUTE_MOUSE:
+			reportSize = FIELD_OFFSET(FakerInputAbsMouseReport, WheelPosition) + sizeof(BYTE);
+			break;
+		default:
+			return STATUS_INVALID_PARAMETER;
+		}
+		// Existing callers include the absolute mouse structure's trailing padding.
+		if (pReport->ReportLength > packet.reportBufferLen - sizeof(*pReport)
+			|| (pReport->ReportLength != reportSize
+				&& !(outputReport[0] == REPORTID_ABSOLUTE_MOUSE
+					&& pReport->ReportLength == sizeof(FakerInputAbsMouseReport))))
+		{
+			return STATUS_INVALID_BUFFER_SIZE;
+		}
 
         PVOID pReadReport = NULL;
 
@@ -428,7 +443,13 @@ Return Value:
         status = WdfRequestRetrieveOutputBuffer(reqRead,
             reportSize,
             &pReadReport,
-            &bytesReturned);
+            NULL);
+
+		if (!NT_SUCCESS(status))
+		{
+			WdfRequestCompleteWithInformation(reqRead, status, 0);
+			return status;
+		}
 
         RtlCopyMemory(pReadReport,
             outputReport,
@@ -437,14 +458,18 @@ Return Value:
         // Mark from manual queue as complete
         WdfRequestCompleteWithInformation(reqRead,
             status,
-            bytesReturned);
+            reportSize);
 
         // set status and information for initial request
-        WdfRequestSetInformation(Request, reportSize);
+        WdfRequestSetInformation(Request, packet.reportBufferLen);
 
         break;
     case REPORTID_CHECK_API_VERSION:
     {
+		if (packet.reportBufferLen < sizeof(FakerInputAPIVersionReport))
+		{
+			return STATUS_INVALID_BUFFER_SIZE;
+		}
         FakerInputAPIVersionReport* tempReport =
             (FakerInputAPIVersionReport*)(packet.reportBuffer);
         if (tempReport->ApiVersion < FAKERINPUT_MIN_API_VERSION)
@@ -456,8 +481,18 @@ Return Value:
         }
 
         status = STATUS_SUCCESS;
+		WdfRequestSetInformation(Request, packet.reportBufferLen);
         break;
     }
+
+	case REPORTID_KEYBOARD:
+		if (packet.reportBufferLen < 2)
+		{
+			return STATUS_INVALID_BUFFER_SIZE;
+		}
+		WdfRequestSetInformation(Request, packet.reportBufferLen);
+		status = STATUS_SUCCESS;
+		break;
 
     default:
         //
@@ -500,6 +535,11 @@ GetFeatureReport(
     case REPORTID_API_VERSION_FEATURE_ID:
         //TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DRIVER, "IN FEATURE REPORT METHOD");
         reportSize = sizeof(FakerInputAPIVersionFeature);
+		if (packet.reportBufferLen < reportSize)
+		{
+			return STATUS_INVALID_BUFFER_SIZE;
+		}
+		RtlZeroMemory(packet.reportBuffer, reportSize);
         FakerInputAPIVersionFeature* tempFeatureReport = (FakerInputAPIVersionFeature*)(packet.reportBuffer);
         packet.reportBuffer[0] = REPORTID_API_VERSION_FEATURE_ID;
         tempFeatureReport->ApiVersion = FAKERINPUT_API_VERSION;
