@@ -1,0 +1,9 @@
+This filter directory is distributed under the Microsoft Public License (MS-PL).
+See LICENSE in this directory.
+
+The mouse connection handling and device INF layout are adapted from:
+https://github.com/microsoft/Windows-driver-samples/tree/main/input/moufiltr
+Copyright (c) 2008 Microsoft Corporation
+Copyright (c) Microsoft Corporation. All rights reserved.
+
+The existing UMDF source code outside this directory retains its original license.
