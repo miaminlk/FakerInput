@@ -6,11 +6,22 @@
 
 **建议保留现有 UMDF 虚拟设备架构。** 按下和松开都提交时，实测组合键能成对送达，私有构建也验证过安装和冷启动。共用这个驱动前，需要明确谁负责松键、哪些操作需要覆盖整个桌面，以及客户端按哪种长度读写报告。
 
+### 1.1 审核前已复现的两个现象
+
+两项都来自第 4.2 节的发布版隔离实验。测试程序直接向 FakerInput 写报告，没有经过 RustDesk、AHK 或网络。本轮没有重新运行这两项实验。
+
+| 现象 | 实测记录 | 本轮源码能确认什么 | 原因定位到哪一步 |
+|---|---|---|---|
+| 写进程退出后，按键仍处于按下状态 | 分别按住 Ctrl、Alt、鼠标左键并终止写进程，10 秒后仍按下。仅重开设备无效，补发全松开报告后恢复 | [写入路径](https://github.com/miaminlk/FakerInput/blob/b62507ab9ba23de63207d3e09866b59ed4d826c5/FakerInput/Queue.c#L395-L445)转交调用端提交的报告。[设备初始化](https://github.com/miaminlk/FakerInput/blob/b62507ab9ba23de63207d3e09866b59ed4d826c5/FakerInput/Device.c#L269-L329)没有注册写端退出时的复位处理，[驱动清理](https://github.com/miaminlk/FakerInput/blob/b62507ab9ba23de63207d3e09866b59ed4d826c5/FakerInput/Driver.c#L139-L170)只停止跟踪 | **已确认驱动缺少退出复位逻辑**，能解释这组实验为何没有补发松键。原 RustDesk 会话为什么粘键仍未查明 |
+| 双屏绝对定位只能到主屏 | 副屏中心目标为 (5760,1080)，实际落在 (2880,1080)。同一桌面下 Win32 对照命中目标 | [绝对鼠标描述符](https://github.com/miaminlk/FakerInput/blob/b62507ab9ba23de63207d3e09866b59ed4d826c5/FakerInput/Device.c#L143-L183)只声明两轴范围 0–32767。[写入路径](https://github.com/miaminlk/FakerInput/blob/b62507ab9ba23de63207d3e09866b59ed4d826c5/FakerInput/Queue.c#L395-L445)未按显示器换算坐标 | **根因未定位**。尚未确定坐标在哪一层被映射到主屏。相对轴下限错误和绝对报告末尾填充均无证据与此现象相关 |
+
+### 1.2 本轮源码与构建审核发现
+
+以下各项单独成立，未经因果验证，不能用来解释上表中的两个现象。
+
 | 顺序 | 结论 | 证据 | 最小处理范围 |
 |---|---|---|---|
 | 先处理 | 读请求取缓冲区失败后仍执行复制，成功路径又把容量当成传输长度 | [Queue.c 420–443](https://github.com/miaminlk/FakerInput/blob/b62507ab9ba23de63207d3e09866b59ed4d826c5/FakerInput/Queue.c#L420-L443)，本轮源码核对 | 限于这段读写配对逻辑，先保留真实失败状态，再分别核定两端完成长度 |
-| 接入前确定 | 写端关闭不会主动释放已按下的键或鼠标按钮 | [Queue.c 299–471](https://github.com/miaminlk/FakerInput/blob/b62507ab9ba23de63207d3e09866b59ed4d826c5/FakerInput/Queue.c#L299-L471)，已有来宾实测 | 在能看到会话结束的一侧主动松开。发送进程突然退出须单独验收 |
-| 接入前确定 | 双屏扩展时，绝对报告只覆盖主屏 | [Device.c 143–183](https://github.com/miaminlk/FakerInput/blob/b62507ab9ba23de63207d3e09866b59ed4d826c5/FakerInput/Device.c#L143-L183)，已有双屏对照 | 需要跨屏时保留能覆盖虚拟桌面的定位路径，单改 HID 数值上限不足以解决问题 |
 | 可独立修正 | 相对轴负端与头文件相差 510 | [Device.c 122](https://github.com/miaminlk/FakerInput/blob/b62507ab9ba23de63207d3e09866b59ed4d826c5/FakerInput/Device.c#L122) 与 [公共头 79–80](https://github.com/miaminlk/FakerInput/blob/b62507ab9ba23de63207d3e09866b59ed4d826c5/FakerInput/fakerinputcommon.h#L79-L80)，已核对编译产物 | 统一描述符与公开范围，验收正负端点 |
 | 发布前说明 | 绝对鼠标有效数据长 7 字节，默认 x64 C 结构占 8 字节。API 版本字段位于偏移 4 | 本轮描述符解析及编译期断言 | 公布字段偏移和包长，保留现有接口兼容性 |
 | 发布前说明 | 工程版本、驱动包版本、DLL 资源名和版本值不一致 | [工程文件](https://github.com/miaminlk/FakerInput/blob/b62507ab9ba23de63207d3e09866b59ed4d826c5/FakerInput/FakerInput.vcxproj#L50)、[资源文件](https://github.com/miaminlk/FakerInput/blob/b62507ab9ba23de63207d3e09866b59ed4d826c5/FakerInput/FakerInput.rc#L53-L77)、实际 DLL | 统一发布元数据，协议版本单独管理 |
