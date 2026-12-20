@@ -1,0 +1,50 @@
+[Version]
+Signature="$Windows NT$"
+Class=FakerInputMouse
+ClassGuid={EA91542E-C37D-42D5-AD19-ADAF6DB1091A}
+Provider=%provider%
+DriverVer=12/20/2026,0.1.4.1
+CatalogFile=FakerInput.cat
+PnpLockDown=1
+[ClassInstall32]
+AddReg=class_registry
+[class_registry]
+HKR,,,,%class_name%
+[Manufacturer]
+%provider%=models,NTamd64
+[models.NTamd64]
+%device%=install,HID\FakerInput&Col04
+[install.NT]
+CopyFiles=driver_files
+[install.NT.Services]
+AddService=WUDFRd,0x000001fa,reflector
+[reflector]
+DisplayName="Windows Driver Foundation reflector"
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%12%\WUDFRd.sys
+[install.NT.Wdf]
+UmdfService=FakerInputUserMouse,user_filter
+UmdfServiceOrder=FakerInputUserMouse
+UmdfKernelModeClientPolicy=AllowKernelModeClients
+UmdfFileObjectPolicy=AllowNullAndUnknownFileObjects
+UmdfMethodNeitherAction=Copy
+UmdfFsContextUsePolicy=CanUseFsContext2
+UmdfHostProcessSharing=ProcessSharingDisabled
+[user_filter]
+UmdfLibraryVersion=2.31.0
+ServiceBinary=%12%\UMDF\FakerInputUserMouse.dll
+[DestinationDirs]
+driver_files=12,UMDF
+[driver_files]
+FakerInputUserMouse.dll,,,0x00004000
+[SourceDisksNames]
+1=%disk%
+[SourceDisksFiles]
+FakerInputUserMouse.dll=1
+[Strings]
+class_name="FakerInput virtual mouse"
+provider="miaminlk"
+device="FakerInput virtual desktop mouse"
+disk="FakerInput User Mouse"

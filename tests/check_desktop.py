@@ -70,8 +70,8 @@ def pump(delay):
 					assert u.GetRawInputDeviceInfoW(device,0x20000007,path,c.byref(n))>=0
 					code=path.value.upper().split('#')[1]
 					seen[device]=code
-				flags,buttons,x,y=struct.unpack_from('<H2xH6xii',b,24)
-				raw_records.append([seen[device],flags,x,y,buttons])
+				flags,buttons,wheel,x,y=struct.unpack_from('<H2xHH4xii',b,24)
+				raw_records.append([seen[device],flags,x,y,buttons,wheel])
 			u.TranslateMessage(c.byref(msg))
 			u.DispatchMessageW(c.byref(msg))
 		if perf_counter()>=deadline:
@@ -127,7 +127,7 @@ for ax,ay in [(8192,16384),(24576,16384),(16384,8192),(16384,24576),(32767,32767
 		samples=list(raw_records)
 		motion=[a for a in samples if 'COL04' in a[0]]
 		assert len(motion)==1, (motion,samples,ax,ay,length)
-		_,flags,x,y,buttons=motion[0]
+		_,flags,x,y,buttons,wheel=motion[0]
 		positions=[]
 		controls=[]
 		for virtual in [False,True]:
@@ -138,6 +138,23 @@ for ax,ay in [(8192,16384),(24576,16384),(16384,8192),(16384,24576),(32767,32767
 			controls.append(raw_records[:])
 		assert flags == 3 and f == positions[1], (ax,ay,length,flags,f,positions)
 		print(json.dumps(dict(hid=[ax,ay],length=length,raw=samples,faker=f,win_primary=positions[0],win_virtual=positions[1],pr=controls[0],vr=controls[1])),flush=True)
+ax=(450-dims[0])*32767//dims[2]
+ay=(350-dims[1])*32767//dims[3]
+for bit,vk in enumerate([1,2,4,5,6]):
+	for pressed in [True,False]:
+		raw_records.clear()
+		emit(ctl,struct.pack('<BBBBHHB',0x40,7,4,(1<<bit) if pressed else 0,ax,ay,0))
+		pump(.05)
+		motion=[r for r in raw_records if 'COL04' in r[0]]
+		assert len(motion)==1 and motion[0][4]==(1<<(bit*2+(0 if pressed else 1))),motion
+		assert bool(u.GetAsyncKeyState(vk)&0x8000)==pressed,(vk,pressed)
+for wheel in [-1,1]:
+	raw_records.clear()
+	emit(ctl,struct.pack('<BBBBHHb',0x40,7,4,0,ax,ay,wheel))
+	pump(.05)
+	motion=[r for r in raw_records if 'COL04' in r[0]]
+	assert len(motion)==1 and motion[0][4:]==[0x400,(wheel*120)&0xffff],motion
+print('PASS: virtual desktop coordinates, five buttons and vertical wheel')
 emit(ctl,struct.pack('<BBBBHHBx',0x40,8,4,0,16384,16384,0))
 pump(.08)
 for h in ports.values():

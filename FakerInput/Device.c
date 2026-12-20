@@ -143,8 +143,13 @@ HID_REPORT_DESCRIPTOR       G_DefaultReportDescriptor[] = {
     //
     // Mouse report starts here
     //
+#ifdef FAKERINPUT_USER_MOUSE
+	0x06, 0x00, 0xff,                   // USAGE_PAGE (Vendor Defined)
+	0x09, 0x03,                         // USAGE (Virtual desktop mouse)
+#else
     0x05, 0x01,                         // USAGE_PAGE (Generic Desktop)
     0x09, 0x02,                         // USAGE (Mouse)
+#endif
     0xa1, 0x01,                         // COLLECTION (Application)
     0x85, REPORTID_ABSOLUTE_MOUSE,      //   REPORT_ID (Mouse)
     0x09, 0x01,                         //   USAGE (Pointer)
