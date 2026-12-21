@@ -16,6 +16,9 @@ Environment:
 
 #include "driver.h"
 #include "queue.tmh"
+#ifdef FAKERINPUT_USER_MOUSE
+#include "mouse_report.h"
+#endif
 
 NTSTATUS
 FakerInputQueueInitialize(
@@ -382,6 +385,9 @@ Return Value:
     ULONG                   reportSize;
     WDFREQUEST reqRead;
     PBYTE outputReport;
+#ifdef FAKERINPUT_USER_MOUSE
+	mouse_report mouse_packet = {0};
+#endif
 
     //KdPrint(("WriteReport\n"));
 
@@ -428,6 +434,24 @@ Return Value:
 		{
 			return STATUS_INVALID_BUFFER_SIZE;
 		}
+
+#ifdef FAKERINPUT_USER_MOUSE
+		// Both coordinate modes must share one Windows mouse button state.
+		if (outputReport[0] == REPORTID_RELATIVE_MOUSE || outputReport[0] == REPORTID_ABSOLUTE_MOUSE)
+		{
+			mouse_packet.report_id = REPORTID_ABSOLUTE_MOUSE;
+			mouse_packet.buttons = outputReport[1];
+			RtlCopyMemory(&mouse_packet.x, &outputReport[2], 4);
+			mouse_packet.wheel = (int8_t)outputReport[6];
+			mouse_packet.absolute = outputReport[0] == REPORTID_ABSOLUTE_MOUSE;
+			if (!mouse_packet.absolute)
+			{
+				mouse_packet.horizontal_wheel = (int8_t)outputReport[7];
+			}
+			outputReport = (PBYTE)&mouse_packet;
+			reportSize = sizeof(mouse_packet);
+		}
+#endif
 
         PVOID pReadReport = NULL;
 

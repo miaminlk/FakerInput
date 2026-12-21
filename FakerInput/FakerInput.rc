@@ -51,8 +51,8 @@ END
 //
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 0,1,4,1
- PRODUCTVERSION 0,1,4,1
+ FILEVERSION 0,1,5,0
+ PRODUCTVERSION 0,1,5,0
  FILEFLAGSMASK 0x3fL
 #ifdef _DEBUG
  FILEFLAGS 0x1L
@@ -69,12 +69,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Ryochan7"
             VALUE "FileDescription", "Virtual KB+M driver"
-            VALUE "FileVersion", "0.1.4.1"
+            VALUE "FileVersion", "0.1.5.0"
             VALUE "InternalName", "FakerInput.dll"
             VALUE "LegalCopyright", "Copyright (C) 2021"
             VALUE "OriginalFilename", "FakerInput.dll"
             VALUE "ProductName", "FakerInput"
-            VALUE "ProductVersion", "0.1.4.1"
+            VALUE "ProductVersion", "0.1.5.0"
         END
     END
     BLOCK "VarFileInfo"

@@ -186,6 +186,16 @@ HID_REPORT_DESCRIPTOR       G_DefaultReportDescriptor[] = {
     0x75, 0x08,                         //     Report Size (8)
     0x95, 0x01,                         //     Report Count (1)
     0x81, 0x06,                         //     Input (Data, Variable, Relative)
+#ifdef FAKERINPUT_USER_MOUSE
+	0x06, 0x00, 0xff,                   // Vendor fields: coordinate mode and horizontal wheel
+	0x19, 0x04,
+	0x29, 0x05,
+	0x15, 0x00,
+	0x26, 0xff, 0x00,
+	0x75, 0x08,
+	0x95, 0x02,
+	0x81, 0x02,
+#endif
     0xc0,                               //   END_COLLECTION
     0xc0,                               // END_COLLECTION
 

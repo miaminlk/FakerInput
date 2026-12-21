@@ -154,7 +154,14 @@ for wheel in [-1,1]:
 	pump(.05)
 	motion=[r for r in raw_records if 'COL04' in r[0]]
 	assert len(motion)==1 and motion[0][4:]==[0x400,(wheel*120)&0xffff],motion
-print('PASS: virtual desktop coordinates, five buttons and vertical wheel')
+initial_position()
+emit(ctl,struct.pack('<BBBBhhbb',64,8,3,0,17,-9,-1,1))
+pump(.09)
+motion=[r for r in raw_records if 'COL04' in r[0]]
+assert len(motion)==2 and motion[0][1:]==[0,17,-9,0x400,(-120)&0xffff],motion
+assert motion[1][1:]==[0,0,0,0x800,120],motion
+assert point()!=[850,700],'relative motion did not move the pointer'
+print('PASS: virtual desktop coordinates, five buttons, relative motion and both wheels')
 emit(ctl,struct.pack('<BBBBHHBx',0x40,8,4,0,16384,16384,0))
 pump(.08)
 for h in ports.values():

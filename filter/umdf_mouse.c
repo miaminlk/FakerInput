@@ -2,6 +2,7 @@
 #include <wdf.h>
 #include <ntddmou.h>
 #include <initguid.h>
+#include "../FakerInput/mouse_report.h"
 
 DEFINE_GUID(mouse_interface, 0x378de44c, 0x56ef, 0x11d1,
 	0xbc, 0x8c, 0x00, 0xa0, 0xc9, 0x14, 0x05, 0xdd);
@@ -25,18 +26,21 @@ VOID read_complete(WDFREQUEST request, WDFIOTARGET target,
 	PWDF_REQUEST_COMPLETION_PARAMS params, WDFCONTEXT context) {
 	mouse_state *state = (mouse_state *)context;
 	NTSTATUS status = params->IoStatus.Status;
+	ULONG_PTR information = 0;
 	UNREFERENCED_PARAMETER(target);
 	if (NT_SUCCESS(status))
 	{
 		PUCHAR data = (PUCHAR)WdfMemoryGetBuffer(params->Parameters.Read.Buffer, NULL);
-		if (params->IoStatus.Information != 7 || data[0] != 4)
+		if (params->IoStatus.Information != sizeof(mouse_report) || data[0] != 4)
 		{
 			status = STATUS_DEVICE_DATA_ERROR;
 		}
 		else
 		{
+			mouse_report report;
+			RtlCopyMemory(&report, data, sizeof(report));
 			MOUSE_INPUT_DATA packet = {0};
-			UCHAR buttons = data[1] & 31;
+			UCHAR buttons = report.buttons & 31;
 			UCHAR changed = buttons ^ state->buttons;
 			for (ULONG i = 0; i < 5; ++i)
 			{
@@ -45,31 +49,39 @@ VOID read_complete(WDFREQUEST request, WDFIOTARGET target,
 					packet.ButtonFlags |= (USHORT)(1 << (i * 2 + ((buttons & (1 << i)) ? 0 : 1)));
 				}
 			}
-			packet.Flags = MOUSE_MOVE_ABSOLUTE | MOUSE_VIRTUAL_DESKTOP;
-			packet.LastX = ((ULONG)(data[2] | (data[3] << 8)) * 65535) / 32767;
-			packet.LastY = ((ULONG)(data[4] | (data[5] << 8)) * 65535) / 32767;
+			packet.Flags = report.absolute ? MOUSE_MOVE_ABSOLUTE | MOUSE_VIRTUAL_DESKTOP : MOUSE_MOVE_RELATIVE;
+			packet.LastX = report.absolute ? ((ULONG)report.x * 65535) / 32767 : (SHORT)report.x;
+			packet.LastY = report.absolute ? ((ULONG)report.y * 65535) / 32767 : (SHORT)report.y;
 			// Windows drops zero-coordinate motion; one normalized unit stays in the origin pixel.
-			if (!packet.LastX && !packet.LastY)
+			if (report.absolute && !packet.LastX && !packet.LastY)
 			{
 				packet.LastX = 1;
 			}
-			if (data[6])
+			if (report.wheel || report.horizontal_wheel)
 			{
-				packet.ButtonFlags |= MOUSE_WHEEL;
-				packet.ButtonData = (USHORT)((CHAR)data[6] * WHEEL_DELTA);
+				packet.ButtonFlags |= report.wheel ? MOUSE_WHEEL : MOUSE_HWHEEL;
+				packet.ButtonData = (USHORT)((report.wheel ? report.wheel : report.horizontal_wheel) * WHEEL_DELTA);
 			}
 			state->buttons = buttons;
 			RtlCopyMemory(data, &packet, sizeof(packet));
+			information = sizeof(packet);
+			if (report.wheel && report.horizontal_wheel)
+			{
+				MOUSE_INPUT_DATA horizontal = {0};
+				horizontal.ButtonFlags = MOUSE_HWHEEL;
+				horizontal.ButtonData = (USHORT)(report.horizontal_wheel * WHEEL_DELTA);
+				RtlCopyMemory(data + information, &horizontal, sizeof(horizontal));
+				information += sizeof(horizontal);
+			}
 		}
 	}
-	WdfRequestCompleteWithInformation(request, status,
-		NT_SUCCESS(status) ? sizeof(MOUSE_INPUT_DATA) : 0);
+	WdfRequestCompleteWithInformation(request, status, information);
 }
 
 VOID read_input(WDFQUEUE queue, WDFREQUEST request, size_t length) {
 	mouse_state *state = get_mouse(WdfIoQueueGetDevice(queue));
 	WDFMEMORY memory;
-	WDFMEMORY_OFFSET offset = {0, 7};
+	WDFMEMORY_OFFSET offset = {0, sizeof(mouse_report)};
 	PVOID buffer;
 	NTSTATUS status;
 	UNREFERENCED_PARAMETER(length);
@@ -78,7 +90,7 @@ VOID read_input(WDFQUEUE queue, WDFREQUEST request, size_t length) {
 		WdfRequestComplete(request, STATUS_PRIVILEGE_NOT_HELD);
 		return;
 	}
-	status = WdfRequestRetrieveOutputBuffer(request, sizeof(MOUSE_INPUT_DATA), &buffer, NULL);
+	status = WdfRequestRetrieveOutputBuffer(request, 2 * sizeof(MOUSE_INPUT_DATA), &buffer, NULL);
 	if (!NT_SUCCESS(status))
 	{
 		WdfRequestComplete(request, status);

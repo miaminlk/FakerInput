@@ -63,6 +63,8 @@ unitless = [v for v in values if (v[0] == 4 and v[1] == 56) or v[0] in (64, 65, 
 assert len(unitless) == 5 and all(v[4:] == (0, 0) for v in unitless)
 assert lengths[(1, 6)][:2] == (9, 2)
 assert lengths[(0xff00, 1)][:2] == (65, 65)
+if (0xff00, 3) in lengths:
+	assert lengths[(0xff00, 3)][0] == 9, 'Expected the shared relative/absolute mouse report'
 print("PASS: descriptor ranges, units and report lengths")
 
 # Keep the version ABI at offset four; unsupported queries must not consume reads.

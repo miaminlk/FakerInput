@@ -55,7 +55,7 @@ def close():
 		k.CloseHandle(h)
 	ports.clear()
 	ctl=None
-keynames={0xa2:'Ctrl',0xa3:'RCtrl',0xa4:'Alt',0xa5:'RAlt',0xa0:'Shift',0xa1:'RShift',0x56:'V',0x25:'Left',0x41:'A',1:'LButton'}
+keynames={0xa2:'Ctrl',0xa3:'RCtrl',0xa4:'Alt',0xa5:'RAlt',0xa0:'Shift',0xa1:'RShift',0x56:'V',0x25:'Left',0x41:'A',0x42:'B',0x43:'C',0x44:'D',0x45:'E',0x46:'F',0x47:'G',1:'LButton',2:'RButton',4:'MButton'}
 def down():
 	return [s for code,s in keynames.items() if u.GetAsyncKeyState(code)&0x8000]
 dims=[u.GetSystemMetrics(i) for i in (76,77,78,79)]
@@ -83,6 +83,16 @@ if mode == 'writer':
 			assert hid.HidD_SetOutputReport(w.HANDLE(ctl),buf,65), c.get_last_error()
 		elif cmd == 'media':
 			emit(ctl,bytes((64,4,2,64)))
+		elif cmd.startswith('packet '):
+			emit(ctl,bytes.fromhex(cmd[7:]))
+		elif cmd.startswith('output '):
+			buf=c.create_string_buffer(bytes.fromhex(cmd[7:]).ljust(65,b'\0'),65)
+			assert hid.HidD_SetOutputReport(w.HANDLE(ctl),buf,65),c.get_last_error()
+		elif cmd.startswith('repeat '):
+			packet=bytes.fromhex(cmd[7:])
+			print(cmd,flush=True)
+			while True:
+				emit(ctl,packet)
 		elif cmd == 'storm':
 			print(cmd,flush=True)
 			while True:
@@ -94,7 +104,36 @@ if mode == 'writer':
 			raise ValueError(cmd)
 		print(cmd,flush=True)
 	sys.exit(0)
+
+def send_child(process, command):
+	process.stdin.write(command+'\n');process.stdin.flush()
+	assert process.stdout.readline().strip()==command
+
+def wait_keys(expected):
+	deadline=perf_counter()+1
+	while set(down())!=set(expected) and perf_counter()<deadline:
+		sleep(.002)
+	assert set(down())==set(expected),(expected,down())
+
 assert not down(), down()
+writers=[]
+for usage in (4,5):
+	p=subprocess.Popen([sys.executable,'-B','-u',__file__,'writer'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+	assert p.stdout.readline().strip()=='ready'
+	writers.append(p)
+	send_child(p,'repeat '+bytes((64,9,1,1,0,usage)).hex())
+wait_keys(['Ctrl','A','B'])
+sleep(.2)
+assert all(p.poll() is None for p in writers),'concurrent writer failed'
+writers[0].kill();writers[0].wait(timeout=5)
+wait_keys(['Ctrl','B'])
+assert writers[1].poll() is None,'remaining writer stopped'
+writers[1].kill();writers[1].wait(timeout=5)
+wait_keys([])
+print('PASS: simultaneous writers and cleanup preserve the remaining input',flush=True)
+if mode=='parallel':
+	sys.exit(0)
+
 for name,expected in [('ctrl','Ctrl'),('alt','Alt'),('shift','Shift'),('relative','LButton'),('absolute','LButton'),('output','Ctrl')]:
 	for how in ('close','kill'):
 		u.SetCursorPos(500,350)
@@ -104,12 +143,12 @@ for name,expected in [('ctrl','Ctrl'),('alt','Alt'),('shift','Shift'),('relative
 		assert p.stdout.readline().strip()==name
 		sleep(.1)
 		assert down()==[expected], (name,down())
-		# Unrelated handles must neither release the owner nor take it over.
+		# A neutral report from another connection must preserve the held input.
 		connect()
 		num=w.DWORD()
 		ok=k.WriteFile(w.HANDLE(ctl),bytes((64,9,1))+bytes(62),65,c.byref(num),None)
 		err=c.get_last_error()
-		assert not ok and err==32, (name,ok,err)
+		assert ok and num.value==65, (name,ok,err,num.value)
 		close()
 		sleep(.1)
 		assert down()==[expected], (name,'other handle closed',down())
@@ -134,6 +173,86 @@ for name,expected in [('ctrl','Ctrl'),('alt','Alt'),('shift','Shift'),('relative
 		close()
 		print(json.dumps(dict(input=name,exit=how,released_ms=elapsed,ownership='isolated',next_writer='ok')),flush=True)
 
+for first_report,second_report in [(1,1),(3,3),(4,4),(3,4),(4,3)]:
+	for how in ('close','kill'):
+		writers=[]
+		for index in range(2):
+			p=subprocess.Popen([sys.executable,'-B','-u',__file__,'writer'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+			assert p.stdout.readline().strip()=='ready'
+			writers.append(p)
+		packets=[]
+		for index,report in enumerate((first_report,second_report)):
+			if report==1:
+				packet=bytes((64,9,1,1 if index==0 else 3,0,4,6 if index==0 else 5))
+			elif report==3:
+				packet=bytes((64,8,3,3 if index==0 else 5))
+			else:
+				packet=struct.pack('<BBBBHHB',64,7,4,3 if index==0 else 5,8192,16384,0)
+			packets.append(packet)
+		first=['Ctrl','A','C'] if first_report==1 else ['LButton','RButton']
+		second=['Ctrl','Shift','A','B'] if second_report==1 else ['LButton','MButton']
+		both=set(first+second)
+		send_child(writers[0],'packet '+packets[0].hex())
+		wait_keys(first)
+		send_child(writers[1],'output '+packets[1].hex())
+		wait_keys(both)
+		neutral=bytes((64,9,1)) if first_report==1 else bytes((64,8,3))
+		send_child(writers[0],'packet '+neutral.hex())
+		wait_keys(second)
+		send_child(writers[0],'packet '+packets[0].hex())
+		wait_keys(both)
+		point=w.POINT();assert u.GetCursorPos(c.byref(point))
+		if how=='kill':
+			writers[0].kill()
+		else:
+			writers[0].stdin.write('close\n');writers[0].stdin.flush()
+		writers[0].wait(timeout=5)
+		wait_keys(second)
+		after=w.POINT();assert u.GetCursorPos(c.byref(after))
+		assert (after.x,after.y)==(point.x,point.y),'closing a connection moved the pointer'
+		send_child(writers[1],'packet '+neutral.hex())
+		wait_keys([])
+		send_child(writers[1],'output '+packets[1].hex())
+		wait_keys(second)
+		writers[1].stdin.write('close\n');writers[1].stdin.flush()
+		assert writers[1].wait(timeout=5)==0
+		wait_keys([])
+		print(json.dumps(dict(multiple_reports=[first_report,second_report],exit=how,other_connection='preserved')),flush=True)
+
+connect()
+first_ports=ports.copy()
+ports={}
+connect()
+emit(first_ports[1],bytes((64,9,1,1,0,4)))
+key(1,5)
+wait_keys(['Ctrl','A','B'])
+for handle in first_ports.values():
+	assert k.CloseHandle(handle)
+wait_keys(['Ctrl','B'])
+close();wait_keys([])
+print('PASS: two connections in one process keep independent keys',flush=True)
+
+connect()
+key(1,4)
+p=subprocess.Popen([sys.executable,'-B','-u',__file__,'writer'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+assert p.stdout.readline().strip()=='ready'
+send_child(p,'packet '+bytes((64,9,1,2,0,5,6,7,8,9)).hex())
+expected=['Ctrl','Shift','A','B','C','D','E','F']
+wait_keys(expected)
+for bad in [bytes((64,9,1,1,0,4,10)),bytes((64,8,1))]:
+	num=w.DWORD()
+	assert not k.WriteFile(w.HANDLE(ctl),bad.ljust(65,b'\0'),65,c.byref(num),None)
+	wait_keys(expected)
+key()
+wait_keys(['Shift','B','C','D','E','F'])
+p.kill();p.wait(timeout=5)
+wait_keys([])
+close()
+print('PASS: failed writes preserve other connections and the six-key state',flush=True)
+
+connect()
+key(4,4)
+wait_keys(['Alt','A'])
 for index in range(60):
 	p=subprocess.Popen([sys.executable,'-B','-u',__file__,'writer'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
 	assert p.stdout.readline().strip()=='ready'
@@ -141,11 +260,9 @@ for index in range(60):
 	assert p.stdout.readline().strip()=='storm'
 	sleep(.01+(index%7)*.003)
 	p.kill();p.wait(timeout=5)
-	deadline=perf_counter()+1
-	while down() and perf_counter()<deadline:
-		sleep(.002)
-	assert not down(), (index,down())
-print('PASS: 60 terminations during continuous input',flush=True)
+	wait_keys(['Alt','A'])
+key();wait_keys([]);close()
+print('PASS: 60 terminations while another connection holds Alt+A',flush=True)
 
 guid=(c.c_byte*16).from_buffer_copy(uuid.UUID('4d1e55b2-f16f-11cf-88cb-001111000030').bytes_le)
 n=w.ULONG()
@@ -162,9 +279,18 @@ k.WaitForSingleObject.argtypes=[w.HANDLE,w.DWORD]
 for index in range(3):
 	p=subprocess.Popen([sys.executable,'-B','-u',__file__,'writer'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
 	assert p.stdout.readline().strip()=='ready'
-	p.stdin.write('media\n');p.stdin.flush()
-	assert p.stdout.readline().strip()=='media'
-	for step in range(2):
+	q=subprocess.Popen([sys.executable,'-B','-u',__file__,'writer'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+	assert q.stdout.readline().strip()=='ready'
+	for step in range(4):
+		if step==0:
+			send_child(p,'media')
+		elif step==1:
+			send_child(q,'output '+bytes((64,4,2,96)).hex())
+		elif step==2:
+			p.kill();p.wait(timeout=5)
+		else:
+			q.stdin.write('close\n');q.stdin.flush()
+			assert q.wait(timeout=5)==0
 		ov=overlapped();ov.event=k.CreateEventW(None,True,False,None)
 		buf=c.create_string_buffer(4);num=w.DWORD()
 		ok=k.ReadFile(w.HANDLE(h),buf,4,c.byref(num),c.byref(ov))
@@ -174,8 +300,6 @@ for index in range(3):
 			assert k.GetOverlappedResult(w.HANDLE(h),c.byref(ov),c.byref(num),False)
 		k.CloseHandle(ov.event)
 		assert num.value==4
-		assert buf.raw==bytes((2,64 if step==0 else 0,0,0)),list(buf.raw)
-		if step==0:
-			p.kill();p.wait(timeout=5)
+		assert buf.raw==bytes((2,[64,96,96,0][step],0,0)),list(buf.raw)
 k.CloseHandle(h)
-print('PASS: media reports are released after termination',flush=True)
+print('PASS: shared media keys survive one connection exiting',flush=True)

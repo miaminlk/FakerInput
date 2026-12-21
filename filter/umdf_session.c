@@ -3,12 +3,18 @@
 #include <wdf.h>
 #include <hidclass.h>
 typedef struct session_state {
-	WDFFILEOBJECT owner;
 	WDFIOTARGET target;
-	UCHAR release_reports[4][65];
-	BOOLEAN held[4];
+	LIST_ENTRY connections;
 } session_state;
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(session_state, get_state)
+typedef struct connection_state {
+	LIST_ENTRY entry;
+	UCHAR modifiers;
+	UCHAR keys[6];
+	UCHAR media[3];
+	UCHAR buttons;
+} connection_state;
+WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(connection_state, get_connection)
 DRIVER_INITIALIZE DriverEntry;
 EVT_WDF_DRIVER_DEVICE_ADD add_device;
 EVT_WDF_DEVICE_PREPARE_HARDWARE prepare_hardware;
@@ -16,55 +22,127 @@ EVT_WDF_DEVICE_RELEASE_HARDWARE release_hardware;
 EVT_WDF_IO_QUEUE_IO_WRITE write_report;
 EVT_WDF_IO_QUEUE_IO_DEVICE_CONTROL control_report;
 EVT_WDF_FILE_CLEANUP cleanup_file;
-VOID write_report(WDFQUEUE queue, WDFREQUEST request, size_t length) {
-	WDFDEVICE device = WdfIoQueueGetDevice(queue);
+NTSTATUS send_report(WDFDEVICE device, WDFFILEOBJECT file, WDFREQUEST request, PUCHAR packet) {
 	session_state *state = get_state(device);
-	WDFFILEOBJECT file = WdfRequestGetFileObject(request);
-	WDF_REQUEST_SEND_OPTIONS options;
-	PUCHAR packet;
+	connection_state *connection = file ? get_connection(file) : NULL;
+	BOOLEAN input_report = packet[0] == 64 && packet[2] >= 1 && packet[2] <= 4;
+	UCHAR original[8], merged[8];
 	NTSTATUS status;
-	UNREFERENCED_PARAMETER(length);
-	if (!file || (state->owner && state->owner != file))
+	if (request && !file)
 	{
-		WdfRequestComplete(request, STATUS_SHARING_VIOLATION);
-		return;
+		return STATUS_INVALID_HANDLE;
 	}
-	status = WdfRequestRetrieveInputBuffer(request, 65, (PVOID *)&packet, NULL);
-	if (!NT_SUCCESS(status))
+	if (input_report)
 	{
-		WdfRequestComplete(request, status);
-		return;
-	}
-	// The HID minidriver validates the protocol before the accepted state is saved.
-	WdfRequestFormatRequestUsingCurrentType(request);
-	WDF_REQUEST_SEND_OPTIONS_INIT(&options, WDF_REQUEST_SEND_OPTION_SYNCHRONOUS);
-	WdfRequestSend(request, WdfDeviceGetIoTarget(device), &options);
-	status = WdfRequestGetStatus(request);
-	if (NT_SUCCESS(status) && packet[0] == 64 && packet[2] >= 1 && packet[2] <= 4)
-	{
-		ULONG index = packet[2] - 1;
-		state->owner = file;
-		state->held[index] = FALSE;
-		switch (packet[2])
+		UCHAR keys[256] = {0};
+		RtlCopyMemory(original, &packet[3], sizeof(original));
+		RtlCopyMemory(merged, original, sizeof(merged));
+		if (packet[2] == 1)
 		{
-		case 1:
-			state->held[index] = packet[3] != 0;
-			for (ULONG i = 5; i < 11; ++i)
+			for (ULONG i = 2; i < 8; ++i)
 			{
-				state->held[index] |= packet[i] != 0;
+				keys[original[i]] = 1;
 			}
-			break;
-		case 2:
-			state->held[index] = (packet[3] | packet[4] | packet[5]) != 0;
-			break;
-		case 3:
-			state->held[index] = (packet[3] & 31) != 0;
-			break;
-		case 4:
-			state->held[index] = (packet[3] & 31) != 0;
-			RtlCopyMemory(&state->release_reports[index][4], &packet[4], 4);
-			break;
 		}
+		else if (packet[2] >= 3)
+		{
+			merged[0] &= 31;
+		}
+		for (PLIST_ENTRY entry = state->connections.Flink;
+			entry != &state->connections; entry = entry->Flink)
+		{
+			connection_state *other = CONTAINING_RECORD(entry, connection_state, entry);
+			if (other == connection)
+			{
+				continue;
+			}
+			switch (packet[2])
+			{
+			case 1:
+				merged[0] |= other->modifiers;
+				for (ULONG i = 0; i < 6; ++i)
+				{
+					keys[other->keys[i]] = 1;
+				}
+				break;
+			case 2:
+				for (ULONG i = 0; i < 3; ++i)
+				{
+					merged[i] |= other->media[i];
+				}
+				break;
+			default:
+				merged[0] |= other->buttons;
+				break;
+			}
+		}
+		if (packet[2] == 1)
+		{
+			ULONG count = 0;
+			RtlZeroMemory(&merged[2], 6);
+			for (ULONG key = 1; key < 256; ++key)
+			{
+				if (keys[key])
+				{
+					if (count == 6)
+					{
+						return STATUS_BUFFER_OVERFLOW;
+					}
+					merged[2 + count++] = (UCHAR)key;
+				}
+			}
+		}
+		RtlCopyMemory(&packet[3], merged, sizeof(merged));
+	}
+	// Preserve the original header for validation by the HID minidriver.
+	if (request)
+	{
+		WDF_REQUEST_SEND_OPTIONS options;
+		WdfRequestFormatRequestUsingCurrentType(request);
+		WDF_REQUEST_SEND_OPTIONS_INIT(&options, WDF_REQUEST_SEND_OPTION_SYNCHRONOUS);
+		WdfRequestSend(request, WdfDeviceGetIoTarget(device), &options);
+		status = WdfRequestGetStatus(request);
+	}
+	else
+	{
+		WDF_MEMORY_DESCRIPTOR buffer;
+		WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&buffer, packet, 65);
+		status = WdfIoTargetSendWriteSynchronously(state->target, NULL, &buffer, NULL, NULL, NULL);
+	}
+	if (input_report)
+	{
+		RtlCopyMemory(&packet[3], original, sizeof(original));
+		if (NT_SUCCESS(status) && connection)
+		{
+			switch (packet[2])
+			{
+			case 1:
+				connection->modifiers = original[0];
+				RtlCopyMemory(connection->keys, &original[2], 6);
+				break;
+			case 2:
+				RtlCopyMemory(connection->media, original, 3);
+				break;
+			default:
+				connection->buttons = original[0] & 31;
+				break;
+			}
+			if (!connection->entry.Flink)
+			{
+				InsertTailList(&state->connections, &connection->entry);
+			}
+		}
+	}
+	return status;
+}
+
+VOID write_report(WDFQUEUE queue, WDFREQUEST request, size_t length) {
+	PUCHAR packet;
+	UNREFERENCED_PARAMETER(length);
+	NTSTATUS status = WdfRequestRetrieveInputBuffer(request, 65, (PVOID *)&packet, NULL);
+	if (NT_SUCCESS(status))
+	{
+		status = send_report(WdfIoQueueGetDevice(queue), WdfRequestGetFileObject(request), request, packet);
 	}
 	WdfRequestComplete(request, status);
 }
@@ -73,9 +151,16 @@ VOID control_report(WDFQUEUE queue, WDFREQUEST request, size_t output_size,
 	size_t input_size, ULONG code) {
 	WDF_REQUEST_SEND_OPTIONS options;
 	UNREFERENCED_PARAMETER(output_size);
+	UNREFERENCED_PARAMETER(input_size);
 	if (code == IOCTL_HID_SET_OUTPUT_REPORT)
 	{
-		write_report(queue, request, input_size);
+		PUCHAR packet;
+		NTSTATUS status = WdfRequestRetrieveInputBuffer(request, 65, (PVOID *)&packet, NULL);
+		if (NT_SUCCESS(status))
+		{
+			status = send_report(WdfIoQueueGetDevice(queue), WdfRequestGetFileObject(request), request, packet);
+		}
+		WdfRequestComplete(request, status);
 		return;
 	}
 	WDF_REQUEST_SEND_OPTIONS_INIT(&options, WDF_REQUEST_SEND_OPTION_SEND_AND_FORGET);
@@ -88,19 +173,28 @@ VOID control_report(WDFQUEUE queue, WDFREQUEST request, size_t output_size,
 
 VOID cleanup_file(WDFFILEOBJECT file) {
 	WDFDEVICE device = WdfFileObjectGetDevice(file);
-	session_state *state = get_state(device);
-	if (state->owner != file)
+	connection_state *connection = get_connection(file);
+	if (!connection->entry.Flink)
 	{
 		return;
 	}
-	for (ULONG index = 0; index < 4; ++index)
+	RemoveEntryList(&connection->entry);
+	BOOLEAN held[] = {
+		connection->modifiers != 0,
+		(connection->media[0] | connection->media[1] | connection->media[2]) != 0,
+		connection->buttons != 0
+	};
+	for (ULONG i = 0; i < 6; ++i)
 	{
-		if (state->held[index])
+		held[0] |= connection->keys[i] != 0;
+	}
+	static const UCHAR sizes[] = {9, 4, 8};
+	for (ULONG index = 0; index < 3; ++index)
+	{
+		if (held[index])
 		{
-			WDF_MEMORY_DESCRIPTOR buffer;
-			WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&buffer, state->release_reports[index], 65);
-			NTSTATUS status = WdfIoTargetSendWriteSynchronously(
-				state->target, NULL, &buffer, NULL, NULL, NULL);
+			UCHAR packet[65] = {64, sizes[index], (UCHAR)(index + 1)};
+			NTSTATUS status = send_report(device, NULL, NULL, packet);
 			if (!NT_SUCCESS(status))
 			{
 				char message[96];
@@ -108,10 +202,8 @@ VOID cleanup_file(WDFFILEOBJECT file) {
 					"FakerInput cleanup report %lu failed: %08lx\n", index + 1, status);
 				OutputDebugStringA(message);
 			}
-			state->held[index] = FALSE;
 		}
 	}
-	state->owner = NULL;
 }
 
 NTSTATUS prepare_hardware(WDFDEVICE device, WDFCMRESLIST raw, WDFCMRESLIST translated) {
@@ -141,7 +233,8 @@ NTSTATUS add_device(WDFDRIVER driver, PWDFDEVICE_INIT init) {
 	WDF_FILEOBJECT_CONFIG_INIT(&files, WDF_NO_EVENT_CALLBACK,
 		WDF_NO_EVENT_CALLBACK, cleanup_file);
 	files.FileObjectClass = WdfFileObjectWdfCannotUseFsContexts;
-	WdfDeviceInitSetFileObjectConfig(init, &files, WDF_NO_OBJECT_ATTRIBUTES);
+	WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attributes, connection_state);
+	WdfDeviceInitSetFileObjectConfig(init, &files, &attributes);
 	WDF_PNPPOWER_EVENT_CALLBACKS_INIT(&callbacks);
 	callbacks.EvtDevicePrepareHardware = prepare_hardware;
 	callbacks.EvtDeviceReleaseHardware = release_hardware;
@@ -158,17 +251,11 @@ NTSTATUS add_device(WDFDRIVER driver, PWDFDEVICE_INIT init) {
 	WDF_OBJECT_ATTRIBUTES_INIT(&attributes);
 	attributes.ParentObject = device;
 	session_state *state = get_state(device);
+	InitializeListHead(&state->connections);
 	status = WdfIoTargetCreate(device, &attributes, &state->target);
 	if (!NT_SUCCESS(status))
 	{
 		return status;
-	}
-	static const UCHAR sizes[] = {9, 4, 8, 7};
-	for (ULONG i = 0; i < 4; ++i)
-	{
-		state->release_reports[i][0] = 64;
-		state->release_reports[i][1] = sizes[i];
-		state->release_reports[i][2] = (UCHAR)(i + 1);
 	}
 	WDF_IO_QUEUE_CONFIG_INIT_DEFAULT_QUEUE(&queue, WdfIoQueueDispatchParallel);
 	queue.EvtIoWrite = write_report;
